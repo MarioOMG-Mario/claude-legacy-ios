@@ -2,6 +2,39 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Take photos to attach to your Claude chats.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record audio for voice input and video attachments.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save images from Claude to your photo library.</string>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>new-chat</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>New chat</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>square.and.pencil</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>recents</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Recent chats</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>clock</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>tools</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Tools</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>wrench</string>
+		</dict>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

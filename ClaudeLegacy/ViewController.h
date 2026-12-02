@@ -9,4 +9,7 @@
 
 @interface ViewController : UIViewController
 
+/// Runs a Home Screen quick action ("new-chat", "recents" or "tools").
+- (void)performShortcut:(NSString *)type;
+
 @end

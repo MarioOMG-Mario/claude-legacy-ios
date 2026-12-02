@@ -1,0 +1,22 @@
+name: Build IPA
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - run: bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeLegacy-unsigned-ipa
+          path: build/output/ClaudeLegacy.ipa
+          if-no-files-found: error

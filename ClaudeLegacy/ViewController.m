@@ -29,8 +29,14 @@ static const NSTimeInterval kSettleAfterModuleFailure = 2.5;
 static const NSTimeInterval kMinimumElapsedBeforeErrorScreen = 30.0;
 /// Hard stop: never keep the overlay up longer than this.
 static const NSTimeInterval kLoadingTimeout = 60.0;
+/// A second web process crash within this window is shown instead of reloaded,
+/// so a page that always runs out of memory cannot cause a reload loop.
+static const NSTimeInterval kCrashReloadWindow = 60.0;
 
-@interface ViewController () <WKNavigationDelegate, WKScriptMessageHandler>
+static NSString *const kHomeURL = @"https://claude.ai";
+static NSString *const kPageZoomKey = @"PageZoom";
+
+@interface ViewController () <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIGestureRecognizerDelegate>
 
 @property (nonatomic) IBOutlet WKWebView *webView;
 
@@ -48,7 +54,19 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
 @property (nonatomic, assign) NSInteger errorCount;
 @property (nonatomic, copy, nullable) NSString *siteBuild;
 @property (nonatomic, assign) BOOL showingFailure;
+@property (nonatomic, strong, nullable) NSDate *lastWebProcessCrash;
+@property (nonatomic, assign) BOOL startedLoading;
+@property (nonatomic, copy, nullable) NSString *pendingShortcut;
+/// WKDownload -> local file. Keys are untyped because WKDownload needs iOS 14.5.
+@property (nonatomic, strong) NSMapTable<id, NSURL *> *downloadDestinations;
 
+- (BOOL)presentPanel:(UIAlertController *)alert;
+- (void)shareItem:(id)item;
+
+@end
+
+API_AVAILABLE(ios(14.5))
+@interface ViewController (Downloads) <WKDownloadDelegate>
 @end
 
 @implementation ViewController
@@ -125,6 +143,22 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
     _webView.opaque = NO;
     _webView.backgroundColor = UIColor.clearColor;
     _webView.navigationDelegate = self;
+    _webView.UIDelegate = self;
+    _webView.allowsBackForwardNavigationGestures = YES;
+    self.downloadDestinations = [NSMapTable strongToStrongObjectsMapTable];
+
+    if (@available(iOS 14.0, *)) {
+        double zoom = [NSUserDefaults.standardUserDefaults doubleForKey:kPageZoomKey];
+        if (zoom > 0) {
+            _webView.pageZoom = zoom;
+        }
+    }
+
+    UILongPressGestureRecognizer *toolsGesture =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleToolsGesture:)];
+    toolsGesture.numberOfTouchesRequired = 2;
+    toolsGesture.delegate = self;
+    [_webView addGestureRecognizer:toolsGesture];
     _webView.scrollView.scrollEnabled = YES;
 
     [self.webView.configuration.userContentController addScriptMessageHandler:self name:@"patchScript"];
@@ -158,7 +192,17 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
     [self.loadingOverlay setProgress:0.05 animated:YES];
     [self.loadingOverlay setStage:@"Connecting to claude.ai" detail:nil];
 
-    [_webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://claude.ai"]]];
+    self.startedLoading = YES;
+    NSString *shortcut = self.pendingShortcut;
+    self.pendingShortcut = nil;
+    if ([shortcut isEqualToString:@"new-chat"] || [shortcut isEqualToString:@"recents"]) {
+        [self performShortcut:shortcut];
+        return;
+    }
+    [_webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:kHomeURL]]];
+    if (shortcut != nil) {
+        [self performShortcut:shortcut];
+    }
 //    [_webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"http://192.168.1.136:3000"]]];
 }
 
@@ -167,7 +211,141 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
 }
 
 - (void)handleRefresh:(UIRefreshControl *)refreshControl {
-    [_webView reload];
+    [self reloadPage];
+}
+
+/// -reload does nothing when the very first load failed, because there is no
+/// committed page yet (e.g. the app was launched offline).
+- (void)reloadPage {
+    if (self.webView.URL == nil) {
+        [self.webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:kHomeURL]]];
+    } else {
+        [self.webView reload];
+    }
+}
+
+#pragma mark - Tools menu
+
+- (void)openPath:(NSString *)path {
+    NSURL *url = [NSURL URLWithString:[kHomeURL stringByAppendingString:path]];
+    [self.webView loadRequest:[NSURLRequest requestWithURL:url]];
+}
+
+- (void)performShortcut:(NSString *)type {
+    // At a cold launch the scripts are not injected yet; -startLoading picks this up.
+    if (!self.startedLoading) {
+        self.pendingShortcut = type;
+        return;
+    }
+    if ([type isEqualToString:@"new-chat"]) {
+        [self openPath:@"/new"];
+    } else if ([type isEqualToString:@"recents"]) {
+        [self openPath:@"/recents"];
+    } else if ([type isEqualToString:@"tools"]) {
+        [self showToolsMenu];
+    }
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+
+- (void)handleToolsGesture:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        [self showToolsMenu];
+    }
+}
+
+- (void)showToolsMenu {
+    if (self.presentedViewController != nil) {
+        return;
+    }
+
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"Claude Legacy"
+                                                                  message:nil
+                                                           preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    void (^add)(NSString *, void (^)(ViewController *)) = ^(NSString *title, void (^work)(ViewController *)) {
+        [menu addAction:[UIAlertAction actionWithTitle:title
+                                                 style:UIAlertActionStyleDefault
+                                               handler:^(UIAlertAction *action) {
+            ViewController *strongSelf = weakSelf;
+            if (strongSelf) {
+                work(strongSelf);
+            }
+        }]];
+    };
+
+    add(@"New chat", ^(ViewController *vc) { [vc openPath:@"/new"]; });
+    add(@"Reload", ^(ViewController *vc) { [vc reloadPage]; });
+    if (@available(iOS 14.0, *)) {
+        add(@"Larger text", ^(ViewController *vc) { [vc changeZoomBy:0.1]; });
+        add(@"Smaller text", ^(ViewController *vc) { [vc changeZoomBy:-0.1]; });
+    }
+    add(@"Open copied Claude link", ^(ViewController *vc) { [vc openCopiedLink]; });
+    add(@"Share this page", ^(ViewController *vc) {
+        if (vc.webView.URL != nil) {
+            [vc shareItem:vc.webView.URL];
+        }
+    });
+    add(@"Clear cache (stay signed in)", ^(ViewController *vc) { [vc clearCache]; });
+    [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+
+    [self anchorPopover:menu];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+
+- (void)changeZoomBy:(CGFloat)delta API_AVAILABLE(ios(14.0)) {
+    CGFloat zoom = MAX(0.7, MIN(1.6, self.webView.pageZoom + delta));
+    self.webView.pageZoom = zoom;
+    [NSUserDefaults.standardUserDefaults setDouble:zoom forKey:kPageZoomKey];
+}
+
+/// Sign-in links from emails open in Safari, where claude.ai cannot run. Copying
+/// the link and opening it here completes the sign-in inside the app instead.
+- (void)openCopiedLink {
+    NSString *text = [UIPasteboard.generalPasteboard.string
+                      stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSURL *url = text.length > 0 ? [NSURL URLWithString:text] : nil;
+    NSString *host = url.host.lowercaseString;
+    if ([url.scheme.lowercaseString isEqualToString:@"https"] &&
+        ([host isEqualToString:@"claude.ai"] || [host hasSuffix:@".claude.ai"])) {
+        [self.webView loadRequest:[NSURLRequest requestWithURL:url]];
+        return;
+    }
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"No Claude link copied"
+                                                                   message:@"Copy a link that starts with https://claude.ai and try again."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentPanel:alert];
+}
+
+/// Leaves cookies and local storage alone, so the user stays signed in.
+- (void)clearCache {
+    NSSet *types = [NSSet setWithObjects:WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, nil];
+    __weak typeof(self) weakSelf = self;
+    [self.webView.configuration.websiteDataStore removeDataOfTypes:types
+                                                     modifiedSince:[NSDate dateWithTimeIntervalSince1970:0]
+                                                 completionHandler:^{
+        [weakSelf reloadPage];
+    }];
+}
+
+/// Required on iPad, ignored on iPhone.
+- (void)anchorPopover:(UIViewController *)controller {
+    UIPopoverPresentationController *popover = controller.popoverPresentationController;
+    popover.sourceView = self.view;
+    popover.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+    popover.permittedArrowDirections = 0;
+}
+
+- (void)shareItem:(id)item {
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[item]
+                                                                        applicationActivities:nil];
+    [self anchorPopover:share];
+    [self presentViewController:share animated:YES completion:nil];
 }
 
 #pragma mark - Loading overlay
@@ -195,6 +373,8 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
     self.navigationFinished = NO;
     self.showingFailure = NO;
     self.moduleFailure = nil;
+    self.lastErrorMessage = nil;
+    self.errorCount = 0;
     self.lastActivity = [NSDate date];
     self.loadingStartedAt = [NSDate date];
 
@@ -350,9 +530,8 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
         }
         [strongSelf.loadingOverlay resetToLoading];
         [strongSelf.loadingOverlay setStage:@"Connecting to claude.ai" detail:nil];
-        strongSelf.lastErrorMessage = nil;
         [strongSelf resetLoadingProgress];
-        [strongSelf.webView reload];
+        [strongSelf reloadPage];
     } continueHandler:^{
         typeof(self) strongSelf = weakSelf;
         [strongSelf.loadingOverlay dismiss];
@@ -360,6 +539,16 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
 }
 
 - (void)showFailureForError:(NSError *)error {
+    BOOL cancelled = [error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled;
+    // 102 is "frame load interrupted": the navigation became a download or was
+    // handed to another app, which is not a failure.
+    BOOL interrupted = [error.domain isEqualToString:@"WebKitErrorDomain"] && error.code == 102;
+    if (cancelled || interrupted) {
+        return;
+    }
+
+    // The overlay is normally hidden, and -showFailure: is a no-op without it.
+    [self showLoadingOverlay];
     NSString *details = error.userInfo[@"WKJavaScriptExceptionMessage"] ?: error.localizedDescription;
     [self showFailure:@"Could not load claude.ai." details:details];
 }
@@ -459,23 +648,141 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     [webView.scrollView.refreshControl endRefreshing];
-    if (error.code != NSURLErrorCancelled) {
-        [self showFailureForError:error];
-    }
+    [self showFailureForError:error];
 }
 
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     [webView.scrollView.refreshControl endRefreshing];
-    if (error.code != NSURLErrorCancelled) {
-        [self showFailureForError:error];
-    }
+    [self showFailureForError:error];
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     [webView.scrollView.refreshControl endRefreshing];
+
+    NSDate *previousCrash = self.lastWebProcessCrash;
+    self.lastWebProcessCrash = [NSDate date];
+    if (previousCrash == nil || -previousCrash.timeIntervalSinceNow > kCrashReloadWindow) {
+        NSLog(@"[loading] web process terminated, reloading");
+        [self reloadPage];
+        return;
+    }
+
     [self showLoadingOverlay];
     [self showFailure:@"The web process stopped — the device may have run out of memory."
               details:nil];
+}
+
+- (void)webView:(WKWebView *)webView
+decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction
+decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    if (@available(iOS 14.5, *)) {
+        if (navigationAction.shouldPerformDownload) {
+            decisionHandler(WKNavigationActionPolicyDownload);
+            return;
+        }
+    }
+
+    NSURL *url = navigationAction.request.URL;
+    NSString *scheme = url.scheme.lowercaseString;
+    if (navigationAction.navigationType == WKNavigationTypeLinkActivated &&
+        ([scheme isEqualToString:@"mailto"] || [scheme isEqualToString:@"tel"])) {
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+        decisionHandler(WKNavigationActionPolicyCancel);
+        return;
+    }
+    decisionHandler(WKNavigationActionPolicyAllow);
+}
+
+- (void)webView:(WKWebView *)webView
+decidePolicyForNavigationResponse:(WKNavigationResponse *)navigationResponse
+decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
+    if (@available(iOS 14.5, *)) {
+        BOOL attachment = NO;
+        if ([navigationResponse.response isKindOfClass:NSHTTPURLResponse.class]) {
+            NSString *disposition = [(NSHTTPURLResponse *)navigationResponse.response
+                                     valueForHTTPHeaderField:@"Content-Disposition"];
+            attachment = [disposition.lowercaseString hasPrefix:@"attachment"];
+        }
+        if (attachment || !navigationResponse.canShowMIMEType) {
+            decisionHandler(WKNavigationResponsePolicyDownload);
+            return;
+        }
+    }
+    decisionHandler(WKNavigationResponsePolicyAllow);
+}
+
+- (void)webView:(WKWebView *)webView
+navigationAction:(WKNavigationAction *)navigationAction
+didBecomeDownload:(WKDownload *)download API_AVAILABLE(ios(14.5)) {
+    download.delegate = self;
+}
+
+- (void)webView:(WKWebView *)webView
+navigationResponse:(WKNavigationResponse *)navigationResponse
+didBecomeDownload:(WKDownload *)download API_AVAILABLE(ios(14.5)) {
+    download.delegate = self;
+}
+
+#pragma mark - WKUIDelegate
+
+/// target=_blank links and window.open() do nothing unless this is implemented.
+- (WKWebView *)webView:(WKWebView *)webView
+createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
+forNavigationAction:(WKNavigationAction *)navigationAction
+windowFeatures:(WKWindowFeatures *)windowFeatures {
+    NSURL *url = navigationAction.request.URL;
+    NSString *scheme = url.scheme.lowercaseString ?: @"";
+    NSString *host = url.host.lowercaseString;
+    if (![@[@"http", @"https", @"mailto", @"tel"] containsObject:scheme]) {
+        return nil;
+    }
+
+    if ([host isEqualToString:@"claude.ai"] || [host hasSuffix:@".claude.ai"]) {
+        [webView loadRequest:navigationAction.request];
+    } else {
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+    }
+    return nil;
+}
+
+/// WebKit raises an exception if a panel's completion handler is never called, so
+/// callers must answer it themselves when this returns NO.
+- (BOOL)presentPanel:(UIAlertController *)alert {
+    if (self.presentedViewController != nil || self.view.window == nil) {
+        return NO;
+    }
+    [self presentViewController:alert animated:YES completion:nil];
+    return YES;
+}
+
+- (void)webView:(WKWebView *)webView
+runJavaScriptAlertPanelWithMessage:(NSString *)message
+initiatedByFrame:(WKFrameInfo *)frame
+completionHandler:(void (^)(void))completionHandler {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) { completionHandler(); }]];
+    if (![self presentPanel:alert]) {
+        completionHandler();
+    }
+}
+
+- (void)webView:(WKWebView *)webView
+runJavaScriptConfirmPanelWithMessage:(NSString *)message
+initiatedByFrame:(WKFrameInfo *)frame
+completionHandler:(void (^)(BOOL))completionHandler {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
+                                            handler:^(UIAlertAction *action) { completionHandler(NO); }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) { completionHandler(YES); }]];
+    if (![self presentPanel:alert]) {
+        completionHandler(NO);
+    }
 }
 
 #pragma mark - WKScriptMessageHandler
@@ -514,9 +821,9 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
     __weak typeof(self) weakSelf = self;
     [self.webView evaluateJavaScript:wrapped completionHandler:^(id res, NSError *err) {
         if (err) {
-            NSLog(@"[evaluateJavaScript]: fail %@", code);
-        } else {
-            NSLog(@"[evaluateJavaScript]: success"); // always return a serializable value
+            // Never log the code itself: a module can be megabytes long.
+            NSLog(@"[evaluateJavaScript]: %@ failed: %@", file ?: @"module",
+                  err.userInfo[@"WKJavaScriptExceptionMessage"] ?: err.localizedDescription);
         }
 
         typeof(self) strongSelf = weakSelf;
@@ -572,6 +879,56 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
                       details:jsMessage];
         }
     }
+}
+
+@end
+
+#pragma mark - WKDownloadDelegate
+
+@implementation ViewController (Downloads)
+
+- (void)download:(WKDownload *)download
+decideDestinationUsingResponse:(NSURLResponse *)response
+suggestedFilename:(NSString *)suggestedFilename
+completionHandler:(void (^)(NSURL *))completionHandler {
+    // The destination must not exist yet, hence a fresh directory per download.
+    NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSError *error = nil;
+    if (![NSFileManager.defaultManager createDirectoryAtPath:directory
+                                 withIntermediateDirectories:YES
+                                                  attributes:nil
+                                                       error:&error]) {
+        NSLog(@"[download] cannot create directory: %@", error.localizedDescription);
+        completionHandler(nil);
+        return;
+    }
+
+    NSString *name = suggestedFilename.lastPathComponent;
+    NSURL *destination = [NSURL fileURLWithPath:
+                          [directory stringByAppendingPathComponent:name.length > 0 ? name : @"download"]];
+    [self.downloadDestinations setObject:destination forKey:download];
+    completionHandler(destination);
+}
+
+- (void)downloadDidFinish:(WKDownload *)download {
+    NSURL *file = [self.downloadDestinations objectForKey:download];
+    [self.downloadDestinations removeObjectForKey:download];
+    if (file == nil || self.presentedViewController != nil) {
+        return;
+    }
+
+    [self shareItem:file];
+}
+
+- (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)resumeData {
+    [self.downloadDestinations removeObjectForKey:download];
+    NSLog(@"[download] failed: %@", error.localizedDescription);
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Download failed"
+                                                                   message:error.localizedDescription
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentPanel:alert];
 }
 
 @end

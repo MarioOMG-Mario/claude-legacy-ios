@@ -21,6 +21,12 @@ Claude Legacy is a lightweight native iOS app that wraps claude.ai in a `WKWebVi
 1. Download the latest `.ipa` from [Releases](https://github.com/mgefimov/claude-legacy-ios/releases)
 2. Install using [TrollStore](https://github.com/opa334/TrollStore) or any other sideloading method (e.g. [AltStore](https://altstore.io), [Sideloadly](https://sideloadly.io))
 
+## Tools menu
+
+Hold two fingers on the page, or long-press the app icon and choose **Tools**, to start a
+new chat, reload, change the text size, open a copied sign-in link, share the page or
+clear the cache.
+
 ## Compatibility
 
 | Device | iOS Version | Status |
