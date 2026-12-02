@@ -33,6 +33,10 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
 /// so a page that always runs out of memory cannot cause a reload loop.
 static const NSTimeInterval kCrashReloadWindow = 60.0;
 
+/// Link, download, dialog and swipe-back handling. Off while a page load regression
+/// against upstream v1.0.11 is being narrowed down.
+#define CL_WEBKIT_HOOKS 0
+
 static NSString *const kHomeURL = @"https://claude.ai";
 static NSString *const kPageZoomKey = @"PageZoom";
 
@@ -141,8 +145,10 @@ API_AVAILABLE(ios(14.5))
     _webView.opaque = NO;
     _webView.backgroundColor = UIColor.clearColor;
     _webView.navigationDelegate = self;
+#if CL_WEBKIT_HOOKS
     _webView.UIDelegate = self;
     _webView.allowsBackForwardNavigationGestures = YES;
+#endif
     self.downloadDestinations = [NSMapTable strongToStrongObjectsMapTable];
 
     if (@available(iOS 14.0, *)) {
@@ -670,6 +676,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other 
               details:nil];
 }
 
+#if CL_WEBKIT_HOOKS
 - (void)webView:(WKWebView *)webView
 decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction
 decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
@@ -708,6 +715,7 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     }
     decisionHandler(WKNavigationResponsePolicyAllow);
 }
+#endif
 
 - (void)webView:(WKWebView *)webView
 navigationAction:(WKNavigationAction *)navigationAction

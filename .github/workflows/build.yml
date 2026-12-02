@@ -10,13 +10,21 @@ permissions:
 jobs:
   build:
     runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [main, control]
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 0
+      # Unmodified upstream v1.0.11 app sources, to separate code from build causes.
+      - if: matrix.variant == 'control'
+        run: git checkout c413195 -- ClaudeLegacy
       - run: bash build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: ClaudeLegacy-unsigned-ipa
+          name: ClaudeLegacy-${{ matrix.variant }}
           path: build/output/ClaudeLegacy.ipa
           if-no-files-found: error
