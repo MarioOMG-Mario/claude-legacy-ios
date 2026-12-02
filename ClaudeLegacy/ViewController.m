@@ -136,10 +136,8 @@ API_AVAILABLE(ios(14.5))
         : [UIColor colorWithRed:0xF8/255.0 green:0xF7/255.0 blue:0xF3/255.0 alpha:1.0];  // #F8F7F3
     }];
 
-    UIRefreshControl *refreshControl = [[UIRefreshControl alloc] init];
-    [refreshControl addTarget:self action:@selector(handleRefresh:) forControlEvents:UIControlEventValueChanged];
-    _webView.scrollView.refreshControl = refreshControl;
-
+    // No pull-to-refresh: it fires by accident while scrolling a chat, and a reload
+    // is very slow on old devices. Reload is in the tools menu instead.
     _webView.opaque = NO;
     _webView.backgroundColor = UIColor.clearColor;
     _webView.navigationDelegate = self;
@@ -208,10 +206,6 @@ API_AVAILABLE(ios(14.5))
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
     return UIStatusBarStyleDefault;
-}
-
-- (void)handleRefresh:(UIRefreshControl *)refreshControl {
-    [self reloadPage];
 }
 
 /// -reload does nothing when the very first load failed, because there is no
@@ -283,6 +277,10 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other 
         add(@"Larger text", ^(ViewController *vc) { [vc changeZoomBy:0.1]; });
         add(@"Smaller text", ^(ViewController *vc) { [vc changeZoomBy:-0.1]; });
     }
+    add(@"Performance mode on/off", ^(ViewController *vc) {
+        [vc.webView evaluateJavaScript:@"window.__claudeLegacyToggleFastMode && window.__claudeLegacyToggleFastMode(); null"
+                     completionHandler:nil];
+    });
     add(@"Open copied Claude link", ^(ViewController *vc) { [vc openCopiedLink]; });
     add(@"Share this page", ^(ViewController *vc) {
         if (vc.webView.URL != nil) {

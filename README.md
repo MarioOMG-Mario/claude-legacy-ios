@@ -24,7 +24,7 @@ Claude Legacy is a lightweight native iOS app that wraps claude.ai in a `WKWebVi
 ## Tools menu
 
 Hold two fingers on the page, or long-press the app icon and choose **Tools**, to start a
-new chat, reload, change the text size, open a copied sign-in link, share the page or
+new chat, reload, change the text size, toggle performance mode (on by default), open a copied sign-in link, share the page or
 clear the cache.
 
 ## Compatibility

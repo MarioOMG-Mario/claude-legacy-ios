@@ -21,6 +21,45 @@
 
   status({ stage: "boot" });
 
+  // Performance mode: drop the effects that cost old GPUs the most. Durations are
+  // shortened rather than removed so that animationend/transitionend still fire.
+  const FAST_KEY = "claude-legacy-fast-mode";
+  const fastModeOn = () => {
+    try {
+      return localStorage.getItem(FAST_KEY) !== "off";
+    } catch (e) {
+      return true;
+    }
+  };
+  let fastStyle = null;
+  const applyFastMode = () => {
+    // Leave Cloudflare's security check exactly as it was served.
+    if (window._cf_chl_opt || !document.head) return;
+    if (!fastStyle) {
+      fastStyle = document.createElement("style");
+      fastStyle.textContent =
+        "*,*::before,*::after{" +
+        "-webkit-backdrop-filter:none!important;backdrop-filter:none!important;" +
+        "box-shadow:none!important;text-shadow:none!important;" +
+        "animation-duration:.01ms!important;animation-delay:0s!important;" +
+        "animation-iteration-count:1!important;" +
+        "transition-duration:.01ms!important;transition-delay:0s!important;" +
+        "scroll-behavior:auto!important}";
+    }
+    if (fastModeOn()) {
+      document.head.appendChild(fastStyle);
+    } else {
+      fastStyle.remove();
+    }
+  };
+  window.__claudeLegacyToggleFastMode = () => {
+    try {
+      localStorage.setItem(FAST_KEY, fastModeOn() ? "off" : "on");
+    } catch (e) {}
+    applyFastMode();
+  };
+  document.addEventListener("DOMContentLoaded", applyFastMode);
+
   // Anything thrown while the page is still loading is worth showing: at that
   // point a failure means a blank screen, not a glitch in an already-running app.
   window.addEventListener("error", (event) => {
@@ -71,6 +110,9 @@
     if (document.readyState === "complete" && painted) {
       readySent = true;
       status({ stage: "ready" });
+      // The entry script has run. Watching every later DOM change would slow down
+      // each streamed reply, so stop once late scripts have had time to appear.
+      setTimeout(() => observer.disconnect(), 10000);
       return;
     }
     // Claude paints well after the last module runs — around 15s in on a fast
